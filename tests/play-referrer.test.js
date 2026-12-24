@@ -87,19 +87,34 @@ test("canonicalFromLocation drops hash-free noise: noredirect and utm_*", () => 
   );
 });
 
-test("www host is rejected end to end (falls back to OneLink)", () => {
+test("www host is rejected end to end (falls back to the canonical host)", () => {
   const dest = R.canonicalFromLocation({ hostname: "www.solgram.world", pathname: "/product/1", search: "" });
   assert.strictEqual(R.playUrlFor(dest), null);
 });
 
 // ---- run the real inline page scripts against stubs ----
 
-const ONELINK = "https://solgram.onelink.me/kyZR/referral2026";
 const SINGULAR_BASE = "https://solgram.sng.link/E6ktt/tvcx?_smtype=3";
 const SINGULAR_PRODUCT =
   "https://solgram.sng.link/E6ktt/tvcx?_smtype=3&_dl=https%3A%2F%2Fsolgram.world%2Fproduct%2FNSDRI016&_ddl=https%3A%2F%2Fsolgram.world%2Fproduct%2FNSDRI016";
 const SINGULAR_REFERRAL =
   "https://solgram.sng.link/E6ktt/tvcx?_smtype=3&_dl=https%3A%2F%2Fsolgram.world%2Freferral%3Freferral_code%3DSG9EA%26deep_link_sub1%3DSG9EA&_ddl=https%3A%2F%2Fsolgram.world%2Freferral%3Freferral_code%3DSG9EA%26deep_link_sub1%3DSG9EA&referral_code=SG9EA&deep_link_sub1=SG9EA";
+
+// The last-resort link the pages build themselves: still Singular, destination on the apex host.
+const assertFallback = (url, dest) => {
+  assert.ok(url.startsWith(SINGULAR_BASE + "&_dl="), url.slice(0, 90));
+  const parsed = new URL(url);
+  assert.strictEqual(parsed.searchParams.get("_dl"), dest);
+  assert.strictEqual(parsed.searchParams.get("_ddl"), dest);
+};
+
+const hrefOf = (html) => /href="([^"]+)"/.exec(html)[1];
+
+test("no page mentions AppsFlyer or OneLink any more", () => {
+  for (const file of ["404.html", "referral/index.html", "assets/play-referrer.js"]) {
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, file), "utf8"), /onelink|appsflyer/i, file);
+  }
+});
 
 const runPage = (file, { ua, platform = "Linux armv8l", pathname, search, helper = true }) => {
   const html = fs.readFileSync(path.join(ROOT, file), "utf8");
@@ -164,13 +179,14 @@ test("404 page: iPhone goes to the Singular link, desktop does not redirect", ()
   assert.ok(ios.html.includes('href="' + SINGULAR_PRODUCT + '"'));
   const desk = runPage("404.html", { ua: DESKTOP, platform: "Win32", pathname: "/product/SKU-1", search: "" });
   assert.strictEqual(desk.replaced.length, 0);
+  assertFallback(hrefOf(desk.html), "https://solgram.world/product/SKU-1");
 });
 
-test("404 page: Android falls back to OneLink when the URL is invalid or the helper is missing", () => {
+test("404 page: Android still gets a Singular link when the URL is invalid or the helper is missing", () => {
   const long = runPage("404.html", { ua: ANDROID, pathname: "/product/" + "a".repeat(600), search: "" });
-  assert.ok(long.replaced[0].startsWith(ONELINK));
+  assertFallback(long.replaced[0], "https://solgram.world/product/" + "a".repeat(600));
   const noHelper = runPage("404.html", { ua: ANDROID, pathname: "/product/SKU-1", search: "", helper: false });
-  assert.ok(noHelper.replaced[0].startsWith(ONELINK));
+  assertFallback(noHelper.replaced[0], "https://solgram.world/product/SKU-1");
 });
 
 test("404 page: unknown path stays a plain 404 and noredirect still stops the redirect", () => {
@@ -201,16 +217,12 @@ test("404 page: /banner/<plain or mixed-case title> goes through the Singular li
 // A URL-encoded space decodes to a literal space, which the destination
 // rules reject (see "rejects whitespace, control characters and encoded
 // ones" above) — same as any other route type. That's not a banner-specific
-// bug: it falls through to the OneLink fallback, which decodes/re-encodes
-// the title itself and keeps the space intact there.
-test("404 page: /banner/<title with an encoded space> falls back to OneLink with the title intact", () => {
+// bug: it falls through to the pages' own Singular fallback, which keeps the
+// title's encoding intact.
+test("404 page: /banner/<title with an encoded space> keeps the title intact on the Singular fallback", () => {
   const r = runPage("404.html", { ua: ANDROID, pathname: "/banner/Snack%20Edit", search: "" });
   assert.strictEqual(r.replaced.length, 1);
-  assert.ok(r.replaced[0].startsWith(ONELINK));
-  const parsed = new URL(r.replaced[0]);
-  assert.strictEqual(parsed.searchParams.get("deep_link_sub3"), "banner");
-  assert.strictEqual(parsed.searchParams.get("deep_link_sub2"), "Snack Edit");
-  assert.strictEqual(parsed.searchParams.get("deep_link_value"), "Snack Edit");
+  assertFallback(r.replaced[0], "https://solgram.world/banner/Snack%20Edit");
 });
 
 test("404 page: /gift-hamper/extra, with a trailing segment, stays a plain 404", () => {
@@ -219,12 +231,10 @@ test("404 page: /gift-hamper/extra, with a trailing segment, stays a plain 404",
   assert.strictEqual(r.html, "");
 });
 
-test("404 page: /gift-hamper falls back to OneLink with deep_link_sub3=gift-hamper when the helper is missing", () => {
+test("404 page: /gift-hamper keeps its destination when the helper is missing", () => {
   const r = runPage("404.html", { ua: ANDROID, pathname: "/gift-hamper", search: "", helper: false });
   assert.strictEqual(r.replaced.length, 1);
-  assert.ok(r.replaced[0].startsWith(ONELINK));
-  const parsed = new URL(r.replaced[0]);
-  assert.strictEqual(parsed.searchParams.get("deep_link_sub3"), "gift-hamper");
+  assertFallback(r.replaced[0], "https://solgram.world/gift-hamper");
 });
 
 test("404 page: /consume-within/extra, with a trailing segment, stays a plain 404", () => {
@@ -233,12 +243,10 @@ test("404 page: /consume-within/extra, with a trailing segment, stays a plain 40
   assert.strictEqual(r.html, "");
 });
 
-test("404 page: /consume-within falls back to OneLink with deep_link_sub3=consume-within when the helper is missing", () => {
+test("404 page: /consume-within keeps its destination when the helper is missing", () => {
   const r = runPage("404.html", { ua: ANDROID, pathname: "/consume-within", search: "", helper: false });
   assert.strictEqual(r.replaced.length, 1);
-  assert.ok(r.replaced[0].startsWith(ONELINK));
-  const parsed = new URL(r.replaced[0]);
-  assert.strictEqual(parsed.searchParams.get("deep_link_sub3"), "consume-within");
+  assertFallback(r.replaced[0], "https://solgram.world/consume-within");
 });
 
 test("referral page: Android gets the Singular link with the referral link as dl", () => {
@@ -261,9 +269,9 @@ test("referral page: only one of the two params still yields both in dl", () => 
   assert.strictEqual(parsed.searchParams.get("_ddl"), dest);
 });
 
-test("referral page: invalid code on Android keeps the OneLink", () => {
+test("referral page: invalid code on Android still goes to a Singular link", () => {
   const bad = runPage("referral/index.html", { ua: ANDROID, pathname: "/referral/", search: "?referral_code=a" });
-  assert.ok(bad.replaced[0].startsWith(ONELINK));
+  assertFallback(bad.replaced[0], "https://solgram.world/referral?referral_code=a&deep_link_sub1=a");
 });
 
 test("referral page: no code renders the existing message and no redirect", () => {
@@ -334,11 +342,11 @@ test("404 page: iPhone gets the Singular link for every supported path type", ()
   }
 });
 
-test("404 page: iPhone keeps the OneLink when the URL is invalid or the helper is missing", () => {
+test("404 page: iPhone still gets a Singular link when the URL is invalid or the helper is missing", () => {
   const long = runPage("404.html", { ua: IPHONE, platform: "iPhone", pathname: "/product/" + "a".repeat(600), search: "" });
-  assert.ok(long.replaced[0].startsWith(ONELINK + "?deep_link_sub3=product"));
+  assertFallback(long.replaced[0], "https://solgram.world/product/" + "a".repeat(600));
   const noHelper = runPage("404.html", { ua: IPHONE, platform: "iPhone", pathname: "/product/SKU-1", search: "", helper: false });
-  assert.ok(noHelper.replaced[0].startsWith(ONELINK + "?deep_link_sub3=product"));
+  assertFallback(noHelper.replaced[0], "https://solgram.world/product/SKU-1");
 });
 
 test("404 page: Android is sent through the Singular link, not the bare Play referrer", () => {
@@ -382,11 +390,11 @@ test("referral page: iPhone button points at the Singular referral link and does
   assert.ok(!r.html.includes("onelink"));
 });
 
-test("referral page: iPhone with a bad code or no helper keeps today's OneLink button", () => {
+test("referral page: iPhone with a bad code or no helper still gets a Singular button", () => {
   const bad = runPage("referral/index.html", { ua: IPHONE, platform: "iPhone", pathname: "/referral/", search: "?referral_code=a" });
-  assert.ok(bad.html.includes(ONELINK + "?referral_code=a"));
+  assertFallback(hrefOf(bad.html), "https://solgram.world/referral?referral_code=a&deep_link_sub1=a");
   const noHelper = runPage("referral/index.html", { ua: IPHONE, platform: "iPhone", pathname: "/referral/", search: "?referral_code=SG9EA", helper: false });
-  assert.ok(noHelper.html.includes(ONELINK + "?referral_code=SG9EA"));
+  assertFallback(hrefOf(noHelper.html), "https://solgram.world/referral?referral_code=SG9EA&deep_link_sub1=SG9EA");
 });
 
 test("referral page: Android is sent through the Singular referral link, not the bare Play URL", () => {
